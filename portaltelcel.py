@@ -4,6 +4,7 @@ import datetime
 import requests
 import zipfile
 import io
+import os
 
 def convertir_df_a_excel(df):
     output = io.BytesIO()
@@ -36,7 +37,6 @@ footer {
 def colorear_semaforo(val):
     if isinstance(val, str):
         return ''
-    # Ahora evaluamos en escala de 0 a 100
     if val >= 80.0:
         color = '#28a745' # Verde
     elif val >= 50.0:
@@ -49,12 +49,10 @@ def generar_boton_descarga(df, nombre_archivo, btn_key):
     try:
         df_export = df.copy()
         
-        # Formateo seguro para Excel: Se aplica a Avance y Efectividad
         columnas_porcentaje = ['Avance', 'Efectividad']
         for col in columnas_porcentaje:
             if col in df_export.columns:
                 df_export[col] = pd.to_numeric(df_export[col], errors='coerce').fillna(0)
-                # Como ahora los datos vienen de 0 a 100, solo agregamos el símbolo %
                 df_export[col] = df_export[col].apply(lambda x: f"{x:.0f}%")
             
         output = io.BytesIO()
@@ -81,6 +79,130 @@ def generar_boton_descarga(df, nombre_archivo, btn_key):
         )
 
 # ---------------------------------------------------------
+# 📅 LECTURA DE HISTÓRICO DE ASESORES Y METAS (DESDE GIT)
+# ---------------------------------------------------------
+def _parsear_periodo(valor):
+    """Convierte 'ene-25' o un objeto datetime de Excel en tupla (año, mes)."""
+    if pd.isna(valor):
+        return None
+    if isinstance(valor, (datetime.datetime, pd.Timestamp)):
+        return (int(valor.year), int(valor.month))
+    
+    texto = str(valor).strip().lower()
+    meses_es = {
+        'ene': 1, 'feb': 2, 'mar': 3, 'abr': 4, 'may': 5, 'jun': 6,
+        'jul': 7, 'ago': 8, 'sep': 9, 'oct': 10, 'nov': 11, 'dic': 12,
+        'jan': 1, 'apr': 4, 'aug': 8, 'dec': 12
+    }
+    
+    for sep in ['-', '/', ' ']:
+        if sep in texto:
+            partes = [p.strip() for p in texto.split(sep) if p.strip()]
+            if len(partes) >= 2:
+                mes_str = partes[0][:3]
+                anio_str = partes[1]
+                if mes_str in meses_es and anio_str.isdigit():
+                    anio = int(anio_str)
+                    if anio < 100:
+                        anio += 2000
+                    return (anio, meses_es[mes_str])
+    return None
+
+@st.cache_data(ttl=600)
+def cargar_historico_asesores():
+    """Lee la hoja 'Asesores' de 'Nuevo Directorio Telcel.xlsx' en el repo."""
+    rutas_posibles = [
+        "Nuevo Directorio Telcel.xlsx",
+        "reportetcel/Nuevo Directorio Telcel.xlsx"
+    ]
+    ruta_encontrada = next((r for r in rutas_posibles if os.path.exists(r)), None)
+    
+    if not ruta_encontrada:
+        return None
+
+    try:
+        raw = pd.read_excel(ruta_encontrada, sheet_name="Asesores", header=None)
+        
+        # Propagar hacia la derecha los encabezados combinados de fecha (ej. ene-25 en C1 -> D1)
+        fila_periodos = raw.iloc[0].ffill()
+        fila_subheaders = raw.iloc[1].astype(str).str.strip().str.upper()
+        
+        # Ubicar columna NOM_ESTRATEGIA
+        col_estrategia = None
+        for idx, val in enumerate(fila_subheaders):
+            if val == "NOM_ESTRATEGIA":
+                col_estrategia = idx
+                break
+        if col_estrategia is None:
+            col_estrategia = 1  # Columna B por defecto
+
+        # Mapear qué columnas pertenecen a cada (año, mes)
+        mapa_columnas = {}  # {(anio, mes): {'ASESORES': col_idx, 'META': col_idx}}
+        for col_idx in range(col_estrategia + 1, raw.shape[1]):
+            periodo = _parsear_periodo(fila_periodos.iloc[col_idx])
+            tipo_col = fila_subheaders.iloc[col_idx]
+            if periodo and tipo_col in ("ASESORES", "META"):
+                mapa_columnas.setdefault(periodo, {})[tipo_col] = col_idx
+
+        # Construir diccionario histórico: {nom_estrategia: {(anio, mes): {'asesores': x, 'meta': y}}}
+        historico = {}
+        for row_idx in range(2, raw.shape[0]):
+            nom_est = raw.iloc[row_idx, col_estrategia]
+            if pd.isna(nom_est) or str(nom_est).strip() == "":
+                continue
+            nom_est = str(nom_est).strip()
+            historico[nom_est] = {}
+
+            for periodo in sorted(mapa_columnas.keys()):
+                cols = mapa_columnas[periodo]
+                val_asesores = raw.iloc[row_idx, cols['ASESORES']] if 'ASESORES' in cols else None
+                val_meta = raw.iloc[row_idx, cols['META']] if 'META' in cols else None
+
+                asesores_num = pd.to_numeric(val_asesores, errors='coerce')
+                meta_num = pd.to_numeric(val_meta, errors='coerce')
+
+                # Solo guardamos el periodo si tiene al menos uno de los dos valores capturados
+                if pd.notna(asesores_num) or pd.notna(meta_num):
+                    historico[nom_est][periodo] = {
+                        "asesores": int(asesores_num) if pd.notna(asesores_num) else 0,
+                        "meta": int(meta_num) if pd.notna(meta_num) else 0
+                    }
+
+        return historico
+    except Exception as e:
+        st.warning(f"⚠️ Error al leer la hoja 'Asesores' de {ruta_encontrada}: {e}")
+        return None
+
+def obtener_asesores_y_meta(cac, anio, mes, historico_excel, catalogo_respaldo):
+    """
+    Obtiene (asesores, meta) para un CAC en el (anio, mes) consultado.
+    Si el mes aún no está capturado en el Excel, hereda el periodo inmediato anterior.
+    """
+    if historico_excel and cac in historico_excel and historico_excel[cac]:
+        periodos_cac = historico_excel[cac]
+        objetivo = (anio, mes)
+        
+        if objetivo in periodos_cac:
+            dato = periodos_cac[objetivo]
+            return dato["asesores"], dato["meta"]
+        
+        # Buscar el periodo más reciente anterior o igual al seleccionado
+        anteriores = [p for p in periodos_cac.keys() if p <= objetivo]
+        if anteriores:
+            ultimo_valido = max(anteriores)
+            dato = periodos_cac[ultimo_valido]
+            return dato["asesores"], dato["meta"]
+        
+        # Si se consulta una fecha anterior al inicio del histórico, tomar el primer registro
+        primer_valido = min(periodos_cac.keys())
+        dato = periodos_cac[primer_valido]
+        return dato["asesores"], dato["meta"]
+
+    # Respaldo en caso de no existir en el Excel
+    asesores = catalogo_respaldo.get(cac, 0)
+    return asesores, asesores * 2
+
+# ---------------------------------------------------------
 # DICCIONARIOS DE CONFIGURACIÓN
 # ---------------------------------------------------------
 estructura_cac = {
@@ -103,7 +225,8 @@ estructura_cope = {
     "TAMPICO": ["CT TAMPICO HIDALGO", "CT TAMPICO MADERO"]
 }
 
-catalogo_asesores = {
+# Diccionario de respaldo en caso de que el archivo de Excel aún no esté en el repo
+catalogo_asesores_respaldo = {
     "CVIC_CIU100_MASTER CONECT_A_CIUDAD VICTORIA3": 17, "CVIC_CIU100_MASTER CONECT_A_CIUDAD VICTORIA2": 19, "CVIC_CIU100_MASTER CONECT_A_CIUDAD VICTORIA1": 28,
     "MAT_MAT101_MASTER CONECT_A_MATAMOROSREYNOSA2": 21, "MAT_MAT101_MASTER CONECT_A_MATAMOROSREYNOSA1": 19, "MAT_REY115_MASTER CONECT_A_MATAMOROSREYNOSA4": 15, "MAT_REY115_MASTER CONECT_A_MATAMOROSREYNOSA5": 20, "MAT_REY115_MASTER CONECT_A_MATAMOROSREYNOSA3": 14, "MAT_REY115_MASTER CONECT_A_MATAMOROSREYNOSA6": 16,
     "MTY1_MON106_MASTER CONECT_A_MONTERREY 13": 22, "MTY1_MON106_MASTER CONECT_A_MONTERREY 15": 10, "MTY1_MON106_MASTER CONECT_A_MONTERREY 16": 7, "MTY1_MON106_MASTER CONECT_A_MONTERREY 19": 14, "MTY1_MON106_MASTER CONECT_A_MONTERREY 112": 14, "MTY1_MON104_MASTER CONECT_A_MONTERREY 14": 29, "MTY1_MON104_MASTER CONECT_A_MONTERREY 110": 30, "MTY1_MON104_MASTER CONECT_A_MONTERREY 111": 19, "MTY1_MON105_MASTER CONECT_A_MONTERREY 11": 15, "MTY1_MON105_MASTER CONECT_A_MONTERREY 17": 25, "MTY1_MON105_MASTER CONECT_A_MONTERREY 12": 24, "MTY3_MON106_MASTER CONECT_A_MONTERREY 33": 6, "MTY1_MON106_MASTER CONECT_A_MONTERREY 113": 13, "2008604 TCC MON106 EXPRESS PASEO TEC": 7, "MTY1_MON106_MASTER CONECT_A_MONTERREY 114": 4, "MTY1_MON106_MASTER CONECT_A_MONTERREY 115": 11, "MTY1_MON106_MASTER CONECT_A_MONTERREY 18": 18,
@@ -239,8 +362,12 @@ st.divider()
 if archivo_a_procesar:
     try:
         df = cargar_datos(archivo_a_procesar)
+        historico_asesores = cargar_historico_asesores()
 
         st.sidebar.header("Filtros Principales")
+
+        if historico_asesores is None:
+            st.sidebar.warning("⚠️ No se encontró 'Nuevo Directorio Telcel.xlsx' en el repositorio. Usando plantilla de respaldo.")
 
         # ---------------------------------------------------------
         # TIPO DE VISTA EN DROPDOWN (SELECTBOX)
@@ -289,9 +416,12 @@ if archivo_a_procesar:
         # ---------------------------------------------------------
         # FECHAS
         # ---------------------------------------------------------
+        fecha_hoy = datetime.datetime.now()
+        anio_seleccionado = fecha_hoy.year
+        mes_seleccionado = fecha_hoy.month
+
         if 'FECHA_CAPTURA' in df.columns:
             df['FECHA_CAPTURA'] = pd.to_datetime(df['FECHA_CAPTURA'], errors='coerce')
-            fecha_hoy = datetime.datetime.now()
             anio_actual = fecha_hoy.year
             mes_actual = fecha_hoy.month
 
@@ -323,7 +453,7 @@ if archivo_a_procesar:
             meses_disponibles = sorted(df['MES_CAPTURA'].dt.month.dropna().unique().astype(int).tolist(), reverse=True)
 
             if meses_disponibles:
-                mes_actual = datetime.datetime.now().month
+                mes_actual = fecha_hoy.month
                 mes_predeterminado = mes_actual if mes_actual in meses_disponibles else meses_disponibles[0]
                 indice_mes = meses_disponibles.index(mes_predeterminado)
                 mes_seleccionado = st.sidebar.selectbox("Mes de Captura (Número)", options=meses_disponibles, index=indice_mes)
@@ -356,8 +486,15 @@ if archivo_a_procesar:
                     for cac in cacs:
                         avance_fila = resumen_cacs[resumen_cacs['NOM_ESTRATEGIA'] == cac]
                         avance = avance_fila['Avance Mes'].values[0] if not avance_fila.empty else 0
-                        asesores = catalogo_asesores.get(cac, 0)
-                        meta = asesores * 2
+                        
+                        # Consulta histórica puntual por (anio_seleccionado, mes_seleccionado)
+                        asesores, meta = obtener_asesores_y_meta(
+                            cac,
+                            anio_seleccionado,
+                            mes_seleccionado,
+                            historico_asesores,
+                            catalogo_asesores_respaldo
+                        )
                         porcentaje = (avance / meta * 100 if meta > 0 else 0)
                         
                         df_cac = df_filtrado[df_filtrado['NOM_ESTRATEGIA'] == cac]
@@ -420,14 +557,11 @@ if archivo_a_procesar:
         elif tipo_vista == "COPEs":
             if 'CT' in df_filtrado.columns:
                 
-                # ------ NUEVO: FILTRO POR TELCEL_SUBCANAL ------
                 if 'TELCEL_SUBCANAL' in df_filtrado.columns:
-                    # Filtramos asegurándonos de evitar problemas de espacios o mayúsculas en el Excel
                     df_copes_filtrado = df_filtrado[df_filtrado['TELCEL_SUBCANAL'].astype(str).str.strip().str.upper() == 'CAC'].copy()
                 else:
                     st.warning("⚠️ No se encontró la columna 'TELCEL_SUBCANAL' para filtrar. Se mostrarán todos los subcanales.")
                     df_copes_filtrado = df_filtrado.copy()
-                # -----------------------------------------------
                 
                 resumen_copes = df_copes_filtrado.groupby('CT').size().reset_index(name='Venta Mes')
 
@@ -444,7 +578,6 @@ if archivo_a_procesar:
                         venta_fila = resumen_copes[resumen_copes['CT'] == ct]
                         venta = venta_fila['Venta Mes'].values[0] if not venta_fila.empty else 0
 
-                        # Usamos df_copes_filtrado en lugar de df_filtrado
                         df_ct = df_copes_filtrado[df_copes_filtrado['CT'] == ct]
                         instaladas = 0
                         if 'FECHA_POSTEO' in df_ct.columns:
@@ -470,7 +603,6 @@ if archivo_a_procesar:
                         
                         df_copes_area = pd.DataFrame(datos_cope_area)
                         
-                        # Fila de Total General al final
                         fila_total = pd.DataFrame([{
                             "Etiquetas de fila": "Total general",
                             "Venta Mes": total_venta_area,
@@ -487,8 +619,6 @@ if archivo_a_procesar:
                             }
                         )
 
-                        # Botón de Descarga DETALLE por Área (COPEs folios)
-                        # Descarga solo la información del subcanal CAC
                         df_detalle_cope_area = df_copes_filtrado[df_copes_filtrado['CT'].isin(copes)]
                         generar_boton_descarga(
                             df_detalle_cope_area, 
