@@ -16,7 +16,7 @@ def convertir_df_a_excel(df):
 
 st.set_page_config(
     page_title="Dashboard de Resultados",
-    page_icon="reportetcel/telcel2.ico",  # Puede ser una ruta local o una URL
+    page_icon="reportetcel/telcel2.ico",
     layout="wide",
     initial_sidebar_state="expanded"
 )
@@ -33,7 +33,7 @@ footer {
 """, unsafe_allow_html=True)
 
 # ---------------------------------------------------------
-# FUNCIONES AUXILIARES (FECHAS Y FORMATO)
+# FUNCIONES AUXILIARES (FECHAS MÉXICO Y FORMATO)
 # ---------------------------------------------------------
 def convertir_fecha_mexico(serie):
     """Convierte una serie de fechas garantizando el formato mexicano (DD/MM/AAAA)."""
@@ -51,15 +51,12 @@ def convertir_fecha_mexico(serie):
         if not texto or texto.lower() in ('nan', 'nat', 'none', 'null'):
             return pd.NaT
 
-        # Normalizar indicadores horarios en español (a. m. / p. m.)
         texto = re.sub(r'\ba\.?\s*m\.?\b', 'AM', texto, flags=re.IGNORECASE)
         texto = re.sub(r'\bp\.?\s*m\.?\b', 'PM', texto, flags=re.IGNORECASE)
 
-        # Si viene en formato ISO (AAAA-MM-DD o AAAA/MM/DD)
         if re.match(r'^\d{4}[-/]\d{1,2}[-/]\d{1,2}', texto):
             return pd.to_datetime(texto, yearfirst=True, dayfirst=False, errors='coerce')
 
-        # Formato estándar en México (DD/MM/AAAA o DD-MM-AAAA)
         return pd.to_datetime(texto, dayfirst=True, errors='coerce')
 
     return pd.to_datetime(serie.apply(_parsear_valor), errors='coerce')
@@ -237,7 +234,6 @@ estructura_cac = {
     "TAMPICO": ["TAM_TAM121_MASTER CONECT_A_TAMPICO1", "TAM_TAM122_MASTER CONECT_A_TAMPICO2", "TAM_TAM121_MASTER CONECT_A_TAMPICO3", "TAM_TAM122_MASTER CONECT_A_TAMPICO4"]
 }
 
-# Equivalencias entre claves anteriores (2008604 TCC...) y actuales (MASTER CONECT_A_...)
 equivalencias_estrategia = {
     "2008604 TCC CIU100 MANTE4": "CVIC_CIU100_MASTER CONECT_A_CIUDAD VICTORIA3",
     "2008604 TCC CIU100 VICTORIA II4": "CVIC_CIU100_MASTER CONECT_A_CIUDAD VICTORIA2",
@@ -387,7 +383,7 @@ def cargar_datos(archivo):
 # ---------------------------------------------------------
 # LÓGICA DE DETECCIÓN AUTOMÁTICA (CLARO DRIVE)
 # ---------------------------------------------------------
-@st.cache_data(ttl=600)
+@st.cache_data(ttl=60)
 def obtener_archivo_clarodrive():
     url_carpeta = "https://i0000.clarodrive.com/s/FSXKpraaEE8owPZ"
     url_descarga = url_carpeta.rstrip('/') + '/download'
@@ -395,9 +391,13 @@ def obtener_archivo_clarodrive():
         respuesta = requests.get(url_descarga, timeout=15)
         if respuesta.status_code == 200:
             with zipfile.ZipFile(io.BytesIO(respuesta.content)) as archivo_zip:
-                excel_infos = [info for info in archivo_zip.infolist() if info.filename.endswith('.xlsx') and not info.filename.startswith('~')]
+                excel_infos = [
+                    info for info in archivo_zip.infolist()
+                    if info.filename.lower().endswith('.xlsx') and not os.path.basename(info.filename).startswith('~')
+                ]
                 if excel_infos:
-                    excel_reciente = max(excel_infos, key=lambda x: x.date_time)
+                    # Ordena por fecha del archivo y nombre (ej. Reporte Telcel 20261206.xlsx)
+                    excel_reciente = max(excel_infos, key=lambda x: (x.date_time, x.filename))
                     archivo_bytes = io.BytesIO(archivo_zip.read(excel_reciente.filename))
                     
                     fecha_tupla = excel_reciente.date_time 
@@ -408,7 +408,7 @@ def obtener_archivo_clarodrive():
                     fecha_mexico = fecha_utc - datetime.timedelta(hours=6)
                     fecha_str = fecha_mexico.strftime('%d/%m/%Y %H:%M:%S')
                     
-                    return archivo_bytes.getvalue(), excel_reciente.filename, fecha_str
+                    return archivo_bytes.getvalue(), os.path.basename(excel_reciente.filename), fecha_str
     except Exception:
         pass
     return None, None, None
@@ -443,12 +443,14 @@ if archivo_a_procesar:
 
         st.sidebar.header("Filtros Principales")
 
+        if st.sidebar.button("🔄 Actualizar base de datos"):
+            st.cache_data.clear()
+            st.rerun()
+
         if historico_asesores is None:
             st.sidebar.warning("⚠️ No se encontró 'Nuevo Directorio Telcel.xlsx' en el repositorio. Usando plantilla de respaldo.")
 
-        # ---------------------------------------------------------
         # TIPO DE VISTA EN DROPDOWN (SELECTBOX)
-        # ---------------------------------------------------------
         tipo_vista = st.sidebar.selectbox(
             "Selecciona la Vista:",
             options=["CACs", "COPEs"],
@@ -626,7 +628,6 @@ if archivo_a_procesar:
                         }
                     )
 
-                    # Botón de Descarga DETALLE por Área (CACs)
                     df_detalle_area = df_filtrado[df_filtrado['NOM_ESTRATEGIA_NORM'].isin(cacs)].drop(columns=['NOM_ESTRATEGIA_NORM'])
                     generar_boton_descarga(df_detalle_area, f"Detalle_{area.replace(' ', '_')}", f"btn_{area}")
                     st.markdown("---")
