@@ -459,8 +459,9 @@ if archivo_a_procesar:
         # =========================================================
         if tipo_vista == "CACs":
             if 'NOM_ESTRATEGIA' in df_filtrado.columns:
+                df_filtrado['NOM_ESTRATEGIA'] = df_filtrado['NOM_ESTRATEGIA'].astype(str).str.strip()
                 resumen_cacs = df_filtrado.groupby('NOM_ESTRATEGIA').size().reset_index(name='Avance Mes')
-
+                
                 st.header("Resultados por CAC")
                 ranking_areas = []
 
@@ -537,6 +538,11 @@ if archivo_a_procesar:
 
             else:
                 st.error("La columna 'NOM_ESTRATEGIA' no se encontró.")
+                cacs_mapeados = [c for lista in estructura_cac.values() for c in lista]
+                no_mapeados = resumen_cacs[~resumen_cacs['NOM_ESTRATEGIA'].isin(cacs_mapeados)]
+                if not no_mapeados.empty:
+                    with st.expander("⚠️ Ver estrategias del archivo no asignadas a ningún Área"):
+                        st.dataframe(no_mapeados, hide_index=True)
 
         # =========================================================
         # 7. VISTA COPEs (FILTRADA POR SUBCANAL CAC)
