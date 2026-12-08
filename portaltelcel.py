@@ -5,6 +5,7 @@ import requests
 import zipfile
 import io
 import os
+import re
 
 def convertir_df_a_excel(df):
     output = io.BytesIO()
@@ -32,17 +33,46 @@ footer {
 """, unsafe_allow_html=True)
 
 # ---------------------------------------------------------
-# FUNCIONES AUXILIARES
+# FUNCIONES AUXILIARES (FECHAS Y FORMATO)
 # ---------------------------------------------------------
+def convertir_fecha_mexico(serie):
+    """Convierte una serie de fechas garantizando el formato mexicano (DD/MM/AAAA)."""
+    def _parsear_valor(val):
+        if pd.isna(val):
+            return pd.NaT
+        if isinstance(val, (datetime.datetime, pd.Timestamp)):
+            return pd.Timestamp(val)
+        if isinstance(val, datetime.date):
+            return pd.Timestamp(val.year, val.month, val.day)
+        if isinstance(val, (int, float)):
+            return pd.to_datetime(val, unit='D', origin='1899-12-30', errors='coerce')
+
+        texto = str(val).strip()
+        if not texto or texto.lower() in ('nan', 'nat', 'none', 'null'):
+            return pd.NaT
+
+        # Normalizar indicadores horarios en español (a. m. / p. m.)
+        texto = re.sub(r'\ba\.?\s*m\.?\b', 'AM', texto, flags=re.IGNORECASE)
+        texto = re.sub(r'\bp\.?\s*m\.?\b', 'PM', texto, flags=re.IGNORECASE)
+
+        # Si viene en formato ISO (AAAA-MM-DD o AAAA/MM/DD)
+        if re.match(r'^\d{4}[-/]\d{1,2}[-/]\d{1,2}', texto):
+            return pd.to_datetime(texto, yearfirst=True, dayfirst=False, errors='coerce')
+
+        # Formato estándar en México (DD/MM/AAAA o DD-MM-AAAA)
+        return pd.to_datetime(texto, dayfirst=True, errors='coerce')
+
+    return pd.to_datetime(serie.apply(_parsear_valor), errors='coerce')
+
 def colorear_semaforo(val):
     if isinstance(val, str):
         return ''
     if val >= 80.0:
-        color = '#28a745' # Verde
+        color = '#28a745'  # Verde
     elif val >= 50.0:
-        color = '#ffc107' # Amarillo/Naranja
+        color = '#ffc107'  # Amarillo/Naranja
     else:
-        color = '#dc3545' # Rojo
+        color = '#dc3545'  # Rojo
     return f'color: {color}; font-weight: bold;'
 
 def generar_boton_descarga(df, nombre_archivo, btn_key):
@@ -68,7 +98,7 @@ def generar_boton_descarga(df, nombre_archivo, btn_key):
             key=btn_key
         )
         
-    except Exception as e:
+    except Exception:
         csv_data = df_export.to_csv(index=False).encode('utf-8')
         st.download_button(
             label=f"📥 Descargar {nombre_archivo} (CSV)",
@@ -123,28 +153,24 @@ def cargar_historico_asesores():
     try:
         raw = pd.read_excel(ruta_encontrada, sheet_name="Asesores", header=None)
         
-        # Propagar hacia la derecha los encabezados combinados de fecha (ej. ene-25 en C1 -> D1)
         fila_periodos = raw.iloc[0].ffill()
         fila_subheaders = raw.iloc[1].astype(str).str.strip().str.upper()
         
-        # Ubicar columna NOM_ESTRATEGIA
         col_estrategia = None
         for idx, val in enumerate(fila_subheaders):
             if val == "NOM_ESTRATEGIA":
                 col_estrategia = idx
                 break
         if col_estrategia is None:
-            col_estrategia = 1  # Columna B por defecto
+            col_estrategia = 1
 
-        # Mapear qué columnas pertenecen a cada (año, mes)
-        mapa_columnas = {}  # {(anio, mes): {'ASESORES': col_idx, 'META': col_idx}}
+        mapa_columnas = {}
         for col_idx in range(col_estrategia + 1, raw.shape[1]):
             periodo = _parsear_periodo(fila_periodos.iloc[col_idx])
             tipo_col = fila_subheaders.iloc[col_idx]
             if periodo and tipo_col in ("ASESORES", "META"):
                 mapa_columnas.setdefault(periodo, {})[tipo_col] = col_idx
 
-        # Construir diccionario histórico: {nom_estrategia: {(anio, mes): {'asesores': x, 'meta': y}}}
         historico = {}
         for row_idx in range(2, raw.shape[0]):
             nom_est = raw.iloc[row_idx, col_estrategia]
@@ -161,7 +187,6 @@ def cargar_historico_asesores():
                 asesores_num = pd.to_numeric(val_asesores, errors='coerce')
                 meta_num = pd.to_numeric(val_meta, errors='coerce')
 
-                # Solo guardamos el periodo si tiene al menos uno de los dos valores capturados
                 if pd.notna(asesores_num) or pd.notna(meta_num):
                     historico[nom_est][periodo] = {
                         "asesores": int(asesores_num) if pd.notna(asesores_num) else 0,
@@ -186,19 +211,16 @@ def obtener_asesores_y_meta(cac, anio, mes, historico_excel, catalogo_respaldo):
             dato = periodos_cac[objetivo]
             return dato["asesores"], dato["meta"]
         
-        # Buscar el periodo más reciente anterior o igual al seleccionado
         anteriores = [p for p in periodos_cac.keys() if p <= objetivo]
         if anteriores:
             ultimo_valido = max(anteriores)
             dato = periodos_cac[ultimo_valido]
             return dato["asesores"], dato["meta"]
         
-        # Si se consulta una fecha anterior al inicio del histórico, tomar el primer registro
         primer_valido = min(periodos_cac.keys())
         dato = periodos_cac[primer_valido]
         return dato["asesores"], dato["meta"]
 
-    # Respaldo en caso de no existir en el Excel
     asesores = catalogo_respaldo.get(cac, 0)
     return asesores, asesores * 2
 
@@ -215,6 +237,62 @@ estructura_cac = {
     "TAMPICO": ["TAM_TAM121_MASTER CONECT_A_TAMPICO1", "TAM_TAM122_MASTER CONECT_A_TAMPICO2", "TAM_TAM121_MASTER CONECT_A_TAMPICO3", "TAM_TAM122_MASTER CONECT_A_TAMPICO4"]
 }
 
+# Equivalencias entre claves anteriores (2008604 TCC...) y actuales (MASTER CONECT_A_...)
+equivalencias_estrategia = {
+    "2008604 TCC CIU100 MANTE4": "CVIC_CIU100_MASTER CONECT_A_CIUDAD VICTORIA3",
+    "2008604 TCC CIU100 VICTORIA II4": "CVIC_CIU100_MASTER CONECT_A_CIUDAD VICTORIA2",
+    "2008604 TCC CIU100 VICTORIA4": "CVIC_CIU100_MASTER CONECT_A_CIUDAD VICTORIA1",
+    "2008604 TCC MAT101 MATAMOROS II4": "MAT_MAT101_MASTER CONECT_A_MATAMOROSREYNOSA2",
+    "2008604 TCC MAT101 MATAMOROS4": "MAT_MAT101_MASTER CONECT_A_MATAMOROSREYNOSA1",
+    "2008604 TCC REY115 REYNOSA II4": "MAT_REY115_MASTER CONECT_A_MATAMOROSREYNOSA4",
+    "2008604 TCC REY115 REYNOSA III4": "MAT_REY115_MASTER CONECT_A_MATAMOROSREYNOSA5",
+    "2008604 TCC REY116 REYNOSA I4": "MAT_REY115_MASTER CONECT_A_MATAMOROSREYNOSA3",
+    "2008604 TCC REY116 REYNOSA IV4": "MAT_REY115_MASTER CONECT_A_MATAMOROSREYNOSA6",
+    "2008604 TCC MON103 COUNTRY4": "MTY1_MON106_MASTER CONECT_A_MONTERREY 13",
+    "2008604 TCC MON103 EXPRESS ESFERA4": "MTY1_MON106_MASTER CONECT_A_MONTERREY 15",
+    "2008604 TCC MON103 EXPRESS NUEVO SUR4": "MTY1_MON106_MASTER CONECT_A_MONTERREY 16",
+    "2008604 TCC MON103 SATELITE4": "MTY1_MON106_MASTER CONECT_A_MONTERREY 19",
+    "2008604 TCC MON103 VALLE ORIENTE4": "MTY1_MON106_MASTER CONECT_A_MONTERREY 112",
+    "2008604 TCC MON104 CUMBRES4": "MTY1_MON104_MASTER CONECT_A_MONTERREY 14",
+    "2008604 TCC MON104 SENDERO LINCOLN4": "MTY1_MON104_MASTER CONECT_A_MONTERREY 110",
+    "2008604 TCC MON104 SERVICIO TECNICO TLC Y CENTRO": "MTY1_MON104_MASTER CONECT_A_MONTERREY 111",
+    "2008604 TCC MON105 CENTRIKA4": "MTY1_MON105_MASTER CONECT_A_MONTERREY 11",
+    "2008604 TCC MON105 GALERIAS4": "MTY1_MON105_MASTER CONECT_A_MONTERREY 17",
+    "2008604 TCC MON106 CENTRO4": "MTY1_MON105_MASTER CONECT_A_MONTERREY 12",
+    "2008604 TCC MON106 EXPRESS FASHION DRIVE4": "MTY3_MON106_MASTER CONECT_A_MONTERREY 33",
+    "2008604 TCC MON106 EXPRESS HUMBERTO LOBO4": "MTY1_MON106_MASTER CONECT_A_MONTERREY 113",
+    "2008604 TCC MON106 EXPRESS VILLAS VALLE4": "MTY1_MON106_MASTER CONECT_A_MONTERREY 114",
+    "2008604 TCC MON106 PUNTO VALLE4": "MTY1_MON106_MASTER CONECT_A_MONTERREY 115",
+    "2008604 TCC MON106 SAN AGUSTIN4": "MTY1_MON106_MASTER CONECT_A_MONTERREY 18",
+    "2008604 TCC MON107 EXPOSICION4": "MTY2_MON109_MASTER CONECT_A_MONTERREY 24",
+    "2008604 TCC MON107 GUADALUPE4": "MTY2_MON109_MASTER CONECT_A_MONTERREY 25",
+    "2008604 TCC MON108 ANAHUAC4": "MTY2_MON108_MASTER CONECT_A_MONTERREY 21",
+    "2008604 TCC MON108 EXPRESS PLAZA FIESTA ANAHUAC4": "MTY2_MON108_MASTER CONECT_A_MONTERREY 29",
+    "2008604 TCC MON108 PLAZA BELLA4": "MTY2_MON108_MASTER CONECT_A_MONTERREY 27",
+    "2008604 TCC MON108 SANTA CATARINA4": "MTY2_MON108_MASTER CONECT_A_MONTERREY 28",
+    "2008604 TCC MON109 CITADEL4": "MTY2_MON109_MASTER CONECT_A_MONTERREY 22",
+    "2008604 TCC MON109 LAS AMERICAS4": "MTY2_MON109_MASTER CONECT_A_MONTERREY 26",
+    "2008604 TCC MON110 ESCOBEDO4": "MTY2_MON110_MASTER CONECT_A_MONTERREY 23",
+    "2008604 TCC MON111 APODACA4": "MTY3_MON111_MASTER CONECT_A_MONTERREY 31",
+    "2008604 TCC MON111 MTY SUN MALL VIP4": "MTY3_MON111_MASTER CONECT_A_MONTERREY 32",
+    "2008604 TCC NUE114 LAREDO I4": "NLAR_NUE114_MASTER CONECT_A_NUEVO LAREDO1",
+    "2008604 TCC NUE114 LAREDO II4": "NLAR_NUE114_MASTER CONECT_A_NUEVO LAREDO2",
+    "2008604 TCC TAM121 TAMPICO I4": "TAM_TAM121_MASTER CONECT_A_TAMPICO1",
+    "2008604 TCC TAM122 TAMPICO II4": "TAM_TAM122_MASTER CONECT_A_TAMPICO2",
+    "2008604 TCC TAM122 TAMPICO III4": "TAM_TAM121_MASTER CONECT_A_TAMPICO3",
+    "2008604 TCC TAM122 TAMPICO IV4": "TAM_TAM122_MASTER CONECT_A_TAMPICO4",
+}
+
+def _limpiar_clave(texto):
+    return re.sub(r'\s+', ' ', str(texto).strip()).upper()
+
+mapa_estrategia_canonica = {}
+for lista_cacs in estructura_cac.values():
+    for cac_oficial in lista_cacs:
+        mapa_estrategia_canonica[_limpiar_clave(cac_oficial)] = cac_oficial
+for clave_antigua, cac_oficial in equivalencias_estrategia.items():
+    mapa_estrategia_canonica[_limpiar_clave(clave_antigua)] = cac_oficial
+
 estructura_cope = {
     "CIUDAD VICTORIA": ["CT CIUDAD MANTE", "CT CIUDAD VICTORIA"],
     "MATAMOROS-REYNOSA": ["CT CIUDAD MIGUEL ALEMAN", "CT MATAMOROS", "CT REYNOSA", "CT RIO BRAVO", "CT SAN FERNANDO", "CT VALLE HERMOSO"],
@@ -225,7 +303,6 @@ estructura_cope = {
     "TAMPICO": ["CT TAMPICO HIDALGO", "CT TAMPICO MADERO"]
 }
 
-# Diccionario de respaldo en caso de que el archivo de Excel aún no esté en el repo
 catalogo_asesores_respaldo = {
     "CVIC_CIU100_MASTER CONECT_A_CIUDAD VICTORIA3": 17, "CVIC_CIU100_MASTER CONECT_A_CIUDAD VICTORIA2": 19, "CVIC_CIU100_MASTER CONECT_A_CIUDAD VICTORIA1": 28,
     "MAT_MAT101_MASTER CONECT_A_MATAMOROSREYNOSA2": 21, "MAT_MAT101_MASTER CONECT_A_MATAMOROSREYNOSA1": 19, "MAT_REY115_MASTER CONECT_A_MATAMOROSREYNOSA4": 15, "MAT_REY115_MASTER CONECT_A_MATAMOROSREYNOSA5": 20, "MAT_REY115_MASTER CONECT_A_MATAMOROSREYNOSA3": 14, "MAT_REY115_MASTER CONECT_A_MATAMOROSREYNOSA6": 16,
@@ -414,14 +491,17 @@ if archivo_a_procesar:
         estructura_cope_filtrada = {k: v for k, v in estructura_cope.items() if k in area_seleccionada}
 
         # ---------------------------------------------------------
-        # FECHAS
+        # FECHAS (FORMATO ÚNICO MÉXICO: DD/MM/AAAA)
         # ---------------------------------------------------------
         fecha_hoy = datetime.datetime.now()
         anio_seleccionado = fecha_hoy.year
         mes_seleccionado = fecha_hoy.month
 
+        if 'FECHA_POSTEO' in df.columns:
+            df['FECHA_POSTEO'] = convertir_fecha_mexico(df['FECHA_POSTEO'])
+
         if 'FECHA_CAPTURA' in df.columns:
-            df['FECHA_CAPTURA'] = pd.to_datetime(df['FECHA_CAPTURA'], errors='coerce')
+            df['FECHA_CAPTURA'] = convertir_fecha_mexico(df['FECHA_CAPTURA'])
             anio_actual = fecha_hoy.year
             mes_actual = fecha_hoy.month
 
@@ -440,7 +520,10 @@ if archivo_a_procesar:
                     indice_mes = meses_disponibles.index(mes_predeterminado)
                     mes_seleccionado = st.sidebar.selectbox("Mes de Captura", options=meses_disponibles, index=indice_mes)
 
-                    df_filtrado = df[(df['FECHA_CAPTURA'].dt.year == anio_seleccionado) & (df['FECHA_CAPTURA'].dt.month == mes_seleccionado)]
+                    df_filtrado = df[
+                        (df['FECHA_CAPTURA'].dt.year == anio_seleccionado) &
+                        (df['FECHA_CAPTURA'].dt.month == mes_seleccionado)
+                    ].copy()
                 else:
                     st.warning(f"No hay meses disponibles para el año {anio_seleccionado}.")
                     df_filtrado = df.copy()
@@ -449,7 +532,7 @@ if archivo_a_procesar:
                 df_filtrado = df.copy()
 
         elif 'MES_CAPTURA' in df.columns:
-            df['MES_CAPTURA'] = pd.to_datetime(df['MES_CAPTURA'], errors='coerce')
+            df['MES_CAPTURA'] = convertir_fecha_mexico(df['MES_CAPTURA'])
             meses_disponibles = sorted(df['MES_CAPTURA'].dt.month.dropna().unique().astype(int).tolist(), reverse=True)
 
             if meses_disponibles:
@@ -458,7 +541,7 @@ if archivo_a_procesar:
                 indice_mes = meses_disponibles.index(mes_predeterminado)
                 mes_seleccionado = st.sidebar.selectbox("Mes de Captura (Número)", options=meses_disponibles, index=indice_mes)
 
-                df_filtrado = df[df['MES_CAPTURA'].dt.month == mes_seleccionado]
+                df_filtrado = df[df['MES_CAPTURA'].dt.month == mes_seleccionado].copy()
             else:
                 st.warning("No se encontraron meses válidos en MES_CAPTURA.")
                 df_filtrado = df.copy()
@@ -472,7 +555,13 @@ if archivo_a_procesar:
         # =========================================================
         if tipo_vista == "CACs":
             if 'NOM_ESTRATEGIA' in df_filtrado.columns:
-                resumen_cacs = df_filtrado.groupby('NOM_ESTRATEGIA').size().reset_index(name='Avance Mes')
+                df_filtrado['NOM_ESTRATEGIA_NORM'] = (
+                    df_filtrado['NOM_ESTRATEGIA']
+                    .astype(str)
+                    .apply(lambda x: mapa_estrategia_canonica.get(_limpiar_clave(x), re.sub(r'\s+', ' ', x.strip())))
+                )
+
+                resumen_cacs = df_filtrado.groupby('NOM_ESTRATEGIA_NORM').size().reset_index(name='Avance Mes')
 
                 st.header("Resultados por CAC")
                 ranking_areas = []
@@ -484,10 +573,9 @@ if archivo_a_procesar:
                     total_avance_mes = total_asesores = total_meta = total_instaladas = 0
 
                     for cac in cacs:
-                        avance_fila = resumen_cacs[resumen_cacs['NOM_ESTRATEGIA'] == cac]
+                        avance_fila = resumen_cacs[resumen_cacs['NOM_ESTRATEGIA_NORM'] == cac]
                         avance = avance_fila['Avance Mes'].values[0] if not avance_fila.empty else 0
                         
-                        # Consulta histórica puntual por (anio_seleccionado, mes_seleccionado)
                         asesores, meta = obtener_asesores_y_meta(
                             cac,
                             anio_seleccionado,
@@ -497,7 +585,7 @@ if archivo_a_procesar:
                         )
                         porcentaje = (avance / meta * 100 if meta > 0 else 0)
                         
-                        df_cac = df_filtrado[df_filtrado['NOM_ESTRATEGIA'] == cac]
+                        df_cac = df_filtrado[df_filtrado['NOM_ESTRATEGIA_NORM'] == cac]
                         instaladas = 0
                         if 'FECHA_POSTEO' in df_cac.columns:
                             try:
@@ -539,7 +627,7 @@ if archivo_a_procesar:
                     )
 
                     # Botón de Descarga DETALLE por Área (CACs)
-                    df_detalle_area = df_filtrado[df_filtrado['NOM_ESTRATEGIA'].isin(cacs)]
+                    df_detalle_area = df_filtrado[df_filtrado['NOM_ESTRATEGIA_NORM'].isin(cacs)].drop(columns=['NOM_ESTRATEGIA_NORM'])
                     generar_boton_descarga(df_detalle_area, f"Detalle_{area.replace(' ', '_')}", f"btn_{area}")
                     st.markdown("---")
 
@@ -563,7 +651,8 @@ if archivo_a_procesar:
                     st.warning("⚠️ No se encontró la columna 'TELCEL_SUBCANAL' para filtrar. Se mostrarán todos los subcanales.")
                     df_copes_filtrado = df_filtrado.copy()
                 
-                resumen_copes = df_copes_filtrado.groupby('CT').size().reset_index(name='Venta Mes')
+                df_copes_filtrado['CT_NORM'] = df_copes_filtrado['CT'].astype(str).str.strip()
+                resumen_copes = df_copes_filtrado.groupby('CT_NORM').size().reset_index(name='Venta Mes')
 
                 st.header("Resultados por COPEs (CT) - Subcanal CAC")
 
@@ -575,10 +664,10 @@ if archivo_a_procesar:
                     total_instaladas_area = 0
 
                     for ct in copes:
-                        venta_fila = resumen_copes[resumen_copes['CT'] == ct]
+                        venta_fila = resumen_copes[resumen_copes['CT_NORM'] == ct]
                         venta = venta_fila['Venta Mes'].values[0] if not venta_fila.empty else 0
 
-                        df_ct = df_copes_filtrado[df_copes_filtrado['CT'] == ct]
+                        df_ct = df_copes_filtrado[df_copes_filtrado['CT_NORM'] == ct]
                         instaladas = 0
                         if 'FECHA_POSTEO' in df_ct.columns:
                             try:
@@ -619,7 +708,7 @@ if archivo_a_procesar:
                             }
                         )
 
-                        df_detalle_cope_area = df_copes_filtrado[df_copes_filtrado['CT'].isin(copes)]
+                        df_detalle_cope_area = df_copes_filtrado[df_copes_filtrado['CT_NORM'].isin(copes)].drop(columns=['CT_NORM'])
                         generar_boton_descarga(
                             df_detalle_cope_area, 
                             nombre_archivo=f"Detalle_COPE_{area.replace(' ', '_')}", 
