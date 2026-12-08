@@ -421,7 +421,10 @@ if archivo_a_procesar:
         mes_seleccionado = fecha_hoy.month
 
         if 'FECHA_CAPTURA' in df.columns:
-            df['FECHA_CAPTURA'] = pd.to_datetime(df['FECHA_CAPTURA'], errors='coerce')
+            df['FECHA_CAPTURA'] = pd.to_datetime(df['FECHA_CAPTURA'], dayfirst=True, errors='coerce')
+            if 'FECHA_POSTEO' in df.columns:
+                df['FECHA_POSTEO'] = pd.to_datetime(df['FECHA_POSTEO'], dayfirst=True, errors='coerce')
+
             anio_actual = fecha_hoy.year
             mes_actual = fecha_hoy.month
 
@@ -440,32 +443,16 @@ if archivo_a_procesar:
                     indice_mes = meses_disponibles.index(mes_predeterminado)
                     mes_seleccionado = st.sidebar.selectbox("Mes de Captura", options=meses_disponibles, index=indice_mes)
 
-                    df_filtrado = df[(df['FECHA_CAPTURA'].dt.year == anio_seleccionado) & (df['FECHA_CAPTURA'].dt.month == mes_seleccionado)]
+                    df_filtrado = df[
+                        (df['FECHA_CAPTURA'].dt.year == anio_seleccionado) &
+                        (df['FECHA_CAPTURA'].dt.month == mes_seleccionado)
+                    ].copy()
                 else:
                     st.warning(f"No hay meses disponibles para el año {anio_seleccionado}.")
                     df_filtrado = df.copy()
             else:
                 st.warning("No se encontraron fechas válidas en FECHA_CAPTURA.")
                 df_filtrado = df.copy()
-
-        elif 'MES_CAPTURA' in df.columns:
-            df['MES_CAPTURA'] = pd.to_datetime(df['MES_CAPTURA'], errors='coerce')
-            meses_disponibles = sorted(df['MES_CAPTURA'].dt.month.dropna().unique().astype(int).tolist(), reverse=True)
-
-            if meses_disponibles:
-                mes_actual = fecha_hoy.month
-                mes_predeterminado = mes_actual if mes_actual in meses_disponibles else meses_disponibles[0]
-                indice_mes = meses_disponibles.index(mes_predeterminado)
-                mes_seleccionado = st.sidebar.selectbox("Mes de Captura (Número)", options=meses_disponibles, index=indice_mes)
-
-                df_filtrado = df[df['MES_CAPTURA'].dt.month == mes_seleccionado]
-            else:
-                st.warning("No se encontraron meses válidos en MES_CAPTURA.")
-                df_filtrado = df.copy()
-
-        else:
-            st.error("No se encontró 'FECHA_CAPTURA' ni 'MES_CAPTURA'. Verifica el archivo.")
-            df_filtrado = df.copy()
 
         # =========================================================
         # 6. VISTA CACs
