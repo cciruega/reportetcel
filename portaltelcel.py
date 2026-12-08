@@ -413,9 +413,9 @@ if archivo_a_procesar:
         mes_seleccionado = fecha_hoy.month
 
         if 'FECHA_CAPTURA' in df.columns:
-            df['FECHA_CAPTURA'] = pd.to_datetime(df['FECHA_CAPTURA'], dayfirst=True, errors='coerce')
+            df['FECHA_CAPTURA'] = pd.to_datetime(df['FECHA_CAPTURA'], format='mixed', dayfirst=True, errors='coerce')
             if 'FECHA_POSTEO' in df.columns:
-                df['FECHA_POSTEO'] = pd.to_datetime(df['FECHA_POSTEO'], dayfirst=True, errors='coerce')
+                df['FECHA_POSTEO'] = pd.to_datetime(df['FECHA_POSTEO'], format='mixed', dayfirst=True, errors='coerce')
 
             anio_actual = fecha_hoy.year
             mes_actual = fecha_hoy.month
