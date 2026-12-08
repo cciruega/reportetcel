@@ -15,7 +15,7 @@ def convertir_df_a_excel(df):
 
 st.set_page_config(
     page_title="Dashboard de Resultados",
-    page_icon="reportetcel/telcel2.ico",  # Puede ser una ruta local o una URL
+    page_icon="reportetcel/telcel2.ico",
     layout="wide",
     initial_sidebar_state="expanded"
 )
@@ -38,11 +38,11 @@ def colorear_semaforo(val):
     if isinstance(val, str):
         return ''
     if val >= 80.0:
-        color = '#28a745' # Verde
+        color = '#28a745'  # Verde
     elif val >= 50.0:
-        color = '#ffc107' # Amarillo/Naranja
+        color = '#ffc107'  # Amarillo/Naranja
     else:
-        color = '#dc3545' # Rojo
+        color = '#dc3545'  # Rojo
     return f'color: {color}; font-weight: bold;'
 
 def generar_boton_descarga(df, nombre_archivo, btn_key):
@@ -68,7 +68,7 @@ def generar_boton_descarga(df, nombre_archivo, btn_key):
             key=btn_key
         )
         
-    except Exception as e:
+    except Exception:
         csv_data = df_export.to_csv(index=False).encode('utf-8')
         st.download_button(
             label=f"📥 Descargar {nombre_archivo} (CSV)",
@@ -123,28 +123,24 @@ def cargar_historico_asesores():
     try:
         raw = pd.read_excel(ruta_encontrada, sheet_name="Asesores", header=None)
         
-        # Propagar hacia la derecha los encabezados combinados de fecha (ej. ene-25 en C1 -> D1)
         fila_periodos = raw.iloc[0].ffill()
         fila_subheaders = raw.iloc[1].astype(str).str.strip().str.upper()
         
-        # Ubicar columna NOM_ESTRATEGIA
         col_estrategia = None
         for idx, val in enumerate(fila_subheaders):
             if val == "NOM_ESTRATEGIA":
                 col_estrategia = idx
                 break
         if col_estrategia is None:
-            col_estrategia = 1  # Columna B por defecto
+            col_estrategia = 1
 
-        # Mapear qué columnas pertenecen a cada (año, mes)
-        mapa_columnas = {}  # {(anio, mes): {'ASESORES': col_idx, 'META': col_idx}}
+        mapa_columnas = {}
         for col_idx in range(col_estrategia + 1, raw.shape[1]):
             periodo = _parsear_periodo(fila_periodos.iloc[col_idx])
             tipo_col = fila_subheaders.iloc[col_idx]
             if periodo and tipo_col in ("ASESORES", "META"):
                 mapa_columnas.setdefault(periodo, {})[tipo_col] = col_idx
 
-        # Construir diccionario histórico: {nom_estrategia: {(anio, mes): {'asesores': x, 'meta': y}}}
         historico = {}
         for row_idx in range(2, raw.shape[0]):
             nom_est = raw.iloc[row_idx, col_estrategia]
@@ -161,7 +157,6 @@ def cargar_historico_asesores():
                 asesores_num = pd.to_numeric(val_asesores, errors='coerce')
                 meta_num = pd.to_numeric(val_meta, errors='coerce')
 
-                # Solo guardamos el periodo si tiene al menos uno de los dos valores capturados
                 if pd.notna(asesores_num) or pd.notna(meta_num):
                     historico[nom_est][periodo] = {
                         "asesores": int(asesores_num) if pd.notna(asesores_num) else 0,
@@ -186,19 +181,16 @@ def obtener_asesores_y_meta(cac, anio, mes, historico_excel, catalogo_respaldo):
             dato = periodos_cac[objetivo]
             return dato["asesores"], dato["meta"]
         
-        # Buscar el periodo más reciente anterior o igual al seleccionado
         anteriores = [p for p in periodos_cac.keys() if p <= objetivo]
         if anteriores:
             ultimo_valido = max(anteriores)
             dato = periodos_cac[ultimo_valido]
             return dato["asesores"], dato["meta"]
         
-        # Si se consulta una fecha anterior al inicio del histórico, tomar el primer registro
         primer_valido = min(periodos_cac.keys())
         dato = periodos_cac[primer_valido]
         return dato["asesores"], dato["meta"]
 
-    # Respaldo en caso de no existir en el Excel
     asesores = catalogo_respaldo.get(cac, 0)
     return asesores, asesores * 2
 
@@ -225,7 +217,6 @@ estructura_cope = {
     "TAMPICO": ["CT TAMPICO HIDALGO", "CT TAMPICO MADERO"]
 }
 
-# Diccionario de respaldo en caso de que el archivo de Excel aún no esté en el repo
 catalogo_asesores_respaldo = {
     "CVIC_CIU100_MASTER CONECT_A_CIUDAD VICTORIA3": 17, "CVIC_CIU100_MASTER CONECT_A_CIUDAD VICTORIA2": 19, "CVIC_CIU100_MASTER CONECT_A_CIUDAD VICTORIA1": 28,
     "MAT_MAT101_MASTER CONECT_A_MATAMOROSREYNOSA2": 21, "MAT_MAT101_MASTER CONECT_A_MATAMOROSREYNOSA1": 19, "MAT_REY115_MASTER CONECT_A_MATAMOROSREYNOSA4": 15, "MAT_REY115_MASTER CONECT_A_MATAMOROSREYNOSA5": 20, "MAT_REY115_MASTER CONECT_A_MATAMOROSREYNOSA3": 14, "MAT_REY115_MASTER CONECT_A_MATAMOROSREYNOSA6": 16,
@@ -350,6 +341,9 @@ with col1:
 
 with col2:
     usar_manual = st.checkbox("Subir archivo manualmente", value=False if bytes_automatico else True)
+    if st.button("🔄 Actualizar datos"):
+        st.cache_data.clear()
+        st.rerun()
 
 if usar_manual:
     archivo_a_procesar = st.file_uploader("Arrastra aquí tu archivo de Excel", type=['xlsx', 'xls'])
@@ -369,9 +363,7 @@ if archivo_a_procesar:
         if historico_asesores is None:
             st.sidebar.warning("⚠️ No se encontró 'Nuevo Directorio Telcel.xlsx' en el repositorio. Usando plantilla de respaldo.")
 
-        # ---------------------------------------------------------
-        # TIPO DE VISTA EN DROPDOWN (SELECTBOX)
-        # ---------------------------------------------------------
+        # TIPO DE VISTA EN DROPDOWN
         tipo_vista = st.sidebar.selectbox(
             "Selecciona la Vista:",
             options=["CACs", "COPEs"],
@@ -453,6 +445,8 @@ if archivo_a_procesar:
             else:
                 st.warning("No se encontraron fechas válidas en FECHA_CAPTURA.")
                 df_filtrado = df.copy()
+        else:
+            df_filtrado = df.copy()
 
         # =========================================================
         # 6. VISTA CACs
@@ -475,7 +469,6 @@ if archivo_a_procesar:
                         avance_fila = resumen_cacs[resumen_cacs['NOM_ESTRATEGIA'] == cac]
                         avance = avance_fila['Avance Mes'].values[0] if not avance_fila.empty else 0
                         
-                        # Consulta histórica puntual por (anio_seleccionado, mes_seleccionado)
                         asesores, meta = obtener_asesores_y_meta(
                             cac,
                             anio_seleccionado,
@@ -526,7 +519,6 @@ if archivo_a_procesar:
                         }
                     )
 
-                    # Botón de Descarga DETALLE por Área (CACs)
                     df_detalle_area = df_filtrado[df_filtrado['NOM_ESTRATEGIA'].isin(cacs)]
                     generar_boton_descarga(df_detalle_area, f"Detalle_{area.replace(' ', '_')}", f"btn_{area}")
                     st.markdown("---")
@@ -536,13 +528,35 @@ if archivo_a_procesar:
                     st.subheader("📊 Ranking Global de Cumplimiento")
                     st.bar_chart(pd.DataFrame(ranking_areas).sort_values(by="Cumplimiento %", ascending=False).set_index("Área")["Cumplimiento %"])
 
+                # ---------------------------------------------------------
+                # AUDITORÍA DE FOLIOS (CORREGIDA: DENTRO DEL IF PRINCIPAL)
+                # ---------------------------------------------------------
+                with st.expander("🔍 Auditoría de folios (Diagnóstico de diferencias)"):
+                    st.write(f"**Total de filas en el archivo:** {len(df)} | **Filas en {mes_seleccionado}/{anio_seleccionado}:** {len(df_filtrado)}")
+                    
+                    cacs_mapeados = [c for lista in estructura_cac.values() for c in lista]
+                    no_mapeados = resumen_cacs[~resumen_cacs['NOM_ESTRATEGIA'].isin(cacs_mapeados)]
+                    if not no_mapeados.empty:
+                        st.warning("Estrategias en el mes seleccionado que NO coinciden con `estructura_cac`:")
+                        st.dataframe(no_mapeados, hide_index=True)
+                    else:
+                        st.success("Todas las estrategias del mes seleccionado coinciden con `estructura_cac`.")
+
+                    if 'FECHA_CAPTURA' in df.columns:
+                        resumen_fechas = (
+                            df.assign(
+                                Anio=df['FECHA_CAPTURA'].dt.year.fillna(0).astype(int),
+                                Mes=df['FECHA_CAPTURA'].dt.month.fillna(0).astype(int)
+                            )
+                            .groupby(['Anio', 'Mes'])
+                            .size()
+                            .reset_index(name='Folios')
+                        )
+                        st.write("**Distribución de folios por Año y Mes en todo el archivo:**")
+                        st.dataframe(resumen_fechas, hide_index=True)
+
             else:
                 st.error("La columna 'NOM_ESTRATEGIA' no se encontró.")
-                cacs_mapeados = [c for lista in estructura_cac.values() for c in lista]
-                no_mapeados = resumen_cacs[~resumen_cacs['NOM_ESTRATEGIA'].isin(cacs_mapeados)]
-                if not no_mapeados.empty:
-                    with st.expander("⚠️ Ver estrategias del archivo no asignadas a ningún Área"):
-                        st.dataframe(no_mapeados, hide_index=True)
 
         # =========================================================
         # 7. VISTA COPEs (FILTRADA POR SUBCANAL CAC)
